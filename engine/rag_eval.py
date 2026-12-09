@@ -10,6 +10,11 @@
   python rag_eval.py --qa <양식> --variant rag,full,closed --label qa30      # 실제 실행
   python rag_eval.py --qa <양식> --purpose 개발용 --variant rag               # 개발용 질문으로 검색·지시문 조정할 때
   --purpose 채점용|개발용|all(기본 all)  · --k 검색 조각 수(기본 5) · --max-usd 상한(기본 5) · --mock perfect|noisy
+
+검색 방식 비교 (선택 확장, requirements-rag.txt 설치 필요)
+  python rag_eval.py --qa <양식> --compare                                   # tfidf·embed·hybrid 검색 재현율 비교(AI 호출 없음, 비용 0)
+  python rag_eval.py --qa <양식> --retriever hybrid --variant rag --label h   # 그 검색 방식으로 AI 답까지 평가
+  --retriever tfidf|embed|hybrid(기본 tfidf) · --embed-model 임베딩 모델(기본 intfloat/multilingual-e5-small) · --rebuild-vectors
 결과: 7_rag/runs/<시각>_<label>/ 에 config.json, results.jsonl, summary.md, qa_results.xlsx(사람 판정 칸 포함)
 """
 import argparse
@@ -87,6 +92,59 @@ def estimate(items, variants, idx, chunks, args):
     return out, cached
 
 
+def make_index(kind, chunks, a, _cache={}):
+    """검색 방식별 색인. embed·hybrid는 벡터 DB를 한 번만 만든다."""
+    if kind == 'tfidf':
+        return Index(chunks)
+    from corsia.rag import vector as V
+    if 'vec' not in _cache:
+        _cache['vec'] = V.VectorIndex(chunks, model_name=a.embed_model or V.DEFAULT_MODEL, rebuild=a.rebuild_vectors)
+    vec = _cache['vec']
+    if kind == 'embed':
+        return vec
+    h = V.HybridIndex(Index(chunks), vec)
+    h.model_name = vec.model_name
+    return h
+
+
+def compare_retrievers(items, chunks, a):
+    """세 검색 방식의 재현율을 같은 질문으로 비교하고 7_rag/runs/<시각>_retrieval-compare/compare.md 로 남긴다."""
+    kinds = ['tfidf', 'embed', 'hybrid']
+    res = {}
+    for kd in kinds:
+        t0 = time.time()
+        idx = make_index(kd, chunks, a)
+        res[kd] = Q.retrieval_recall(items, idx) + (round(time.time() - t0, 1),)
+    model = make_index('embed', chunks, a).model_name
+    ks = list(res['tfidf'][0])
+    n = res['tfidf'][1]
+    L = [f'# 검색 방식 비교 (AI 호출 없음)', '', f'- 질문: 답이 있는 {n}개 · 임베딩 모델: `{model}` · 조각 {len(chunks)}개',
+         '- 기준: 정답 근거(조·별표 단위)가 검색 상위 k개 안에 모두 들어 있나', '',
+         '| 방식 | ' + ' | '.join(f'k={k}' for k in ks) + ' |', '|---|' + '---|' * len(ks)]
+    for kd in kinds:
+        hit = res[kd][0]
+        L.append(f'| {kd} | ' + ' | '.join(f'{hit[k]}/{n}' for k in ks) + ' |')
+    miss_sets = {kd: {m['no'] for m in res[kd][2]} for kd in kinds}
+    L += ['', '## 상위 5개 안에서 놓친 질문', '', '| 번호 | 질문 | 정답 근거 | ' + ' | '.join(kinds) + ' |', '|---|---|---|' + '---|' * len(kinds)]
+    allq = {m['no']: m for kd in kinds for m in res[kd][2]}
+    for no in sorted(allq, key=lambda x: int(x) if str(x).isdigit() else 0):
+        m = allq[no]
+        L.append(f'| {no} | {m["question"][:40]} | {", ".join(m["gold"])} | ' + ' | '.join('놓침' if no in miss_sets[kd] else '찾음' for kd in kinds) + ' |')
+    L += ['', '## 방식별 상위 5개 (놓친 질문만)', '']
+    for kd in kinds:
+        for m in res[kd][2]:
+            L.append(f'- {kd} {m["no"]}번: {", ".join(m["top5"])}')
+    L += ['', '해석 주의: 질문이 적어 한 문항이 큰 비율 차이를 만듭니다. 우열보다 어떤 질문에서 갈렸는지를 보세요.']
+    print('\n'.join(L[5:7 + len(kinds)]))
+    for kd in kinds:
+        print(f'  {kd} 놓침: {sorted(miss_sets[kd], key=lambda x: int(x) if str(x).isdigit() else 0) or "없음"}')
+    run_dir = Path(a.out) / f'{datetime.now():%Y%m%d-%H%M%S}_retrieval-compare'
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / 'compare.md').write_text('\n'.join(L) + '\n', encoding='utf-8')
+    print(f'결과: {run_dir / "compare.md"}')
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description='절차 안내 질문-정답 평가')
     ap.add_argument('--qa', nargs='+', required=True)
@@ -103,6 +161,10 @@ def main(argv=None):
     ap.add_argument('--retrieval-only', action='store_true')
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--mock', choices=['perfect', 'noisy'])
+    ap.add_argument('--retriever', default='tfidf', choices=['tfidf', 'embed', 'hybrid'])
+    ap.add_argument('--embed-model', default=None)
+    ap.add_argument('--rebuild-vectors', action='store_true')
+    ap.add_argument('--compare', action='store_true', help='세 검색 방식의 재현율만 비교(AI 호출 없음)')
     a = ap.parse_args(argv)
 
     items = Q.read_qa(a.qa)
@@ -112,9 +174,12 @@ def main(argv=None):
     if a.purpose != 'all':
         items = [x for x in items if x['purpose'] == a.purpose]
     chunks = K.load()
-    idx = Index(chunks)
     n_ans = sum(1 for x in items if x['answerable'])
     print(f'질문 {len(items)}개(답이 있는 것 {n_ans}개, 문서에 없음 {len(items) - n_ans}개) · 용도 {a.purpose} · 조각 {len(chunks)}개')
+    if a.compare:
+        return compare_retrievers(items, chunks, a)
+    idx = make_index(a.retriever, chunks, a)
+    print(f'검색 방식: {a.retriever}')
     retrieval = Q.retrieval_recall(items, idx)
     hit, n, miss = retrieval
     print('검색만(AI 없음): 정답 근거가 상위 k개 안에 있는 비율 — ' + ' · '.join(f'k={k}: {hit[k]}/{n}' for k in hit))
@@ -145,7 +210,7 @@ def main(argv=None):
     label = a.label or (f'mock-{a.mock}' if a.mock else 'qa')
     run_dir = Path(a.out) / f'{started:%Y%m%d-%H%M%S}_{label}'
     run_dir.mkdir(parents=True, exist_ok=True)
-    cfg = {'label': label, 'started': started.isoformat(timespec='seconds'), 'variants': variants, 'k': a.k, 'model': a.model,
+    cfg = {'label': label, 'retriever': a.retriever, 'embed_model': getattr(idx, 'model_name', None), 'started': started.isoformat(timespec='seconds'), 'variants': variants, 'k': a.k, 'model': a.model,
            'model_id': MODELS[a.model].model_id, 'thinking': a.thinking, 'effort': a.effort, 'purpose': a.purpose,
            'n_questions': len(items), 'corpus_chunks': len(chunks), 'mock': a.mock, 'max_usd': a.max_usd}
     (run_dir / 'config.json').write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding='utf-8')

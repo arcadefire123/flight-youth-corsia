@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 RAG_DIR = ROOT / '7_rag'
-CHUNKS_PATH = RAG_DIR / 'corpus_chunks_v1.jsonl'
+CHUNKS_PATH = RAG_DIR / 'corpus_chunks_v2.jsonl'      # v2: 정의 조항을 호 단위로 나눔(v1 407개 → v2 419개)
 DOCS = {'법': '국제항공 탄소 배출량 관리에 관한 법률', '시행령': '국제항공 탄소 배출량 관리에 관한 법률 시행령',
         '시행규칙': '국제항공 탄소 배출량 관리에 관한 법률 시행규칙', '지침': '국제항공 탄소 배출량 관리에 관한 지침(국토교통부고시 제2025-458호)'}
 MAX_ARTICLE_CHARS = 900          # 이보다 긴 조는 항 단위로 나눈다
@@ -148,6 +148,33 @@ def chunk_annexes(text):
     return chunks
 
 
+DEF_ITEM = re.compile(r'(?:^|\s)(\d{1,2})\.\s*(?=["“])')     # 정의 조항의 호: 「2. "용어"란 …」
+
+
+def split_definitions(chunks):
+    """정의 조항(제목이 「정의」인 조)을 호마다 한 조각으로 나눈다. ID는 「지침 제2조제2호」.
+    정의가 여러 개 한 조각에 뭉쳐 있으면 질문 하나와 겹치는 부분이 작아 검색에서 밀리기 때문(평가 13번 사례).
+    각 호 조각 앞에는 「제2조(정의)」와 머리말을 붙여 무엇의 정의인지 남긴다."""
+    out = []
+    for c in chunks:
+        if c.get('title') != '정의' or c['kind'] != '조':
+            out.append(c)
+            continue
+        body = c['text'][len(c['unit']):].strip()
+        marks = list(DEF_ITEM.finditer(body))
+        nums = [int(m.group(1)) for m in marks]
+        if len(marks) < 2 or nums != list(range(1, len(nums) + 1)):
+            out.append(c)                                  # 1, 2, 3 …로 이어지지 않으면 나누지 않는다
+            continue
+        lead = body[:marks[0].start()].strip()
+        for i, m in enumerate(marks):
+            end = marks[i + 1].start() if i + 1 < len(marks) else len(body)
+            item = body[m.start():end].strip()
+            out.append({'id': f"{c['id']}제{m.group(1)}호", 'doc': c['doc'], 'unit': c['unit'], 'kind': '호', 'title': c['title'],
+                        'text': f"{c['unit']} {lead} {item}"})
+    return out
+
+
 def build(texts):
     """texts: {'법': 원문글, '시행령': …, '시행규칙': …, '지침': …} → 조각 목록(문서 순서)"""
     chunks = []
@@ -159,6 +186,7 @@ def build(texts):
     chunks += chunk_articles(body, '지침')
     if annexes:
         chunks += chunk_annexes(annexes)
+    chunks = split_definitions(chunks)
     seen, out = set(), []
     for c in chunks:                                  # ID가 겹치면 뒤에 붙여 구분
         base, k = c['id'], 2
