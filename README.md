@@ -2,6 +2,8 @@
 
 항공사가 제출하는 **CORSIA(국제선 항공 탄소 상쇄·감축 제도) 배출량 서류**를, **코드는 정확한 계산과 규칙을, AI는 글을 읽는 일만** 맡아 검증하는 도구입니다. 아주대학교 파란학기제 2026-2 기업 제안 프로그램에서 팀 「비행청년」이 만들었습니다.
 
+**▶ 웹 데모 바로가기: https://flight-youth-corsia.streamlit.app** (설치 없이 샘플 서류로 계산·검증 결과와 AI 정성 검증 예시를 볼 수 있습니다)
+
 > English summary: A prototype that checks airlines' CORSIA emissions documents. Deterministic code does the calculation and rule checks; an LLM only reads free-text answers and its output is advisory. All data in this repository is synthetic (a fictional airline, "Hanbit Air").
 
 ## 이 저장소의 결과물 4가지
@@ -63,6 +65,8 @@ python rag_eval.py --qa ../7_rag/qa_testset_v1.xlsx --retriever hybrid --variant
 ```
 
 첫 줄은 검색 방식 세 가지(TF-IDF·임베딩·하이브리드)의 재현율 비교로, AI를 부르지 않아 비용이 없습니다. 둘째 줄은 AI 답 평가의 비용 추정이고, `--dry-run`을 빼면 실제로 실행합니다(API 키 필요). 설계와 결과, 실패 분석은 `7_rag/rag_experiment_report.md`에 있습니다.
+
+웹 데모와 키가 없는 PC에서도 **샘플 서류 3종(정상본·오류주입본·서술 부실 예시)은 AI 정성 검증 버튼을 누르면 저장된 결과(`engine/ai_cache/`)를 비용 없이 보여 줍니다.** 직접 올린 새 서류는 API 키가 있는 PC에서만 AI가 새로 판정합니다(공개 웹에는 키를 두지 않습니다).
 
 ### 결과 내려받기
 

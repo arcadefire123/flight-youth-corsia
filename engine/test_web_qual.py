@@ -212,13 +212,23 @@ class TestFailuresDoNotStop(Base):
             self.assertEqual(r['cost']['actual_usd'], 0.0)
             self.assertFalse(W.estimate_qualitative(docs(), 0.0, cache_dir=None)['key_set'])
 
-    def test_no_key_even_if_cache_has_results(self):
+    def test_no_key_uses_cache_only_when_everything_is_cached(self):
+        # 공개 웹(키 없음)에서도 샘플 서류는 기억만으로 AI 참고 의견을 보여 준다. 하나라도 새로 불러야 하면 안내만.
         with tempfile.TemporaryDirectory() as td:
-            run(cache_dir=td)
+            first = run(cache_dir=td)[0]
             env = {k: v for k, v in os.environ.items() if k != CL.ENV_KEY}
             with mock.patch.dict(os.environ, env, clear=True):
+                est = W.estimate_qualitative(docs(), 0.0, cache_dir=td)
+                self.assertEqual((est['key_set'], est['n_calls'], est['status']), (False, 0, 'ok'))
                 r = W.run_qualitative(docs(), data_gap_pct=0.0, cache_dir=td)
-            self.assertEqual(r['status'], 'no_key')                                    # 인수 시험(키 제거 → 안내 한 줄)과 같은 동작
+                self.assertEqual(r['status'], 'ok')
+                self.assertEqual(r['cost']['actual_usd'], 0.0)
+                self.assertEqual([i['verdict'] for i in r['items']], [i['verdict'] for i in first['items']])
+                files = sorted(Path(td).glob('*.json'))
+                files[0].unlink()                                                   # 기억 하나를 지우면 새 호출이 필요
+                r2 = W.run_qualitative(docs(), data_gap_pct=0.0, cache_dir=td)
+                self.assertEqual(r2['status'], 'no_key')
+                self.assertEqual(r2['items'], [])
 
     def test_network_error_is_a_status_after_one_retry(self):
         r, fn = run(kind='network')

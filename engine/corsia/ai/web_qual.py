@@ -10,7 +10,7 @@
   2. 실패해도 멈추지 않는다. 키 없음·네트워크 오류·응답 해석 실패·비용 상한 초과는 예외가 아니라 상태값이다.
   3. API 키는 환경 변수 ANTHROPIC_API_KEY에서만 읽는다(corsia.ai.client가 읽음). 이 모듈은 키를 읽거나 저장하지 않는다.
   4. 규칙마다 호출 1회(서술 8개 → 최대 8회)를 동시에 보내고, 끝나는 항목부터 하나씩 알려 준다(진행 표시용).
-  5. 같은 입력(같은 지시문·설정)은 디스크에 기억해 다시 부르지 않는다(비용 0). 기억 폴더: engine/ai_cache/ (.gitignore에 넣을 것).
+  5. 같은 입력(같은 지시문·설정)은 디스크에 기억해 다시 부르지 않는다(비용 0). 기억 폴더: engine/ai_cache/ (샘플 서류 결과는 저장소에 포함 — 키 없는 공개 웹에서 기억만으로 보여 줌) (.gitignore에 넣을 것).
      기억하는 것은 AI의 원문 답뿐이고, 해석·최종 판정은 읽을 때마다 지금의 코드로 다시 계산한다.
   6. 파일에 PC 경로·키를 넣지 않는다.
 
@@ -360,6 +360,14 @@ def estimate_qualitative(documents, data_gap_pct=None, max_usd=MAX_USD_DEFAULT, 
     return out
 
 
+def _cache_only_call(*_a, **_k):
+    """키 없이 기억만으로 실행할 때 넣는 호출 함수. 기억에 없는 항목이 생기면(정상이라면 없음) 오류로 막는다."""
+    raise RuntimeError('API 키 없이 기억에 없는 항목을 부르려 했습니다')
+
+
+_cache_only_call.source = 'api'
+
+
 def iter_qualitative(documents, data_gap_pct=None, call_fn=None, max_usd=MAX_USD_DEFAULT, max_workers=MAX_WORKERS_DEFAULT,
                      cache_dir=CACHE_DIR, use_cache=True, now=None):
     """정성 검증을 실행하며 사건을 하나씩 내보낸다(진행 표시용).
@@ -375,9 +383,14 @@ def iter_qualitative(documents, data_gap_pct=None, call_fn=None, max_usd=MAX_USD
         yield {'type': 'done', 'result': _result('config_error', [], {}, None, max_usd, 0.0, 0, 0, t0, created, None)}
         return
     calls_needed = [p for p in plans if p['state'] == 'call']
-    if calls_needed and call_fn is None and not _client.key_is_set():          # 키가 없으면 호출 없이 안내만 (기억이 있어도 같은 동작)
-        yield {'type': 'done', 'result': _result('no_key', [], {}, None, max_usd, 0.0, 0, 0, t0, created, method)}
-        return
+    if calls_needed and call_fn is None and not _client.key_is_set():
+        # 키가 없을 때: 새로 불러야 할 항목이 하나라도 있으면 호출 없이 안내만. 모두 기억에 있으면 기억만으로 보여 준다
+        # (공개 웹에 키를 두지 않고도 샘플 서류의 AI 참고 의견을 볼 수 있게. 새 서류는 여전히 키가 필요)
+        pre = estimate_qualitative(documents, data_gap_pct, max_usd, cache_dir, use_cache)
+        if pre['n_calls'] > 0 or not use_cache:
+            yield {'type': 'done', 'result': _result('no_key', [], {}, None, max_usd, 0.0, 0, 0, t0, created, method)}
+            return
+        call_fn = _cache_only_call
     est = estimate_qualitative(documents, data_gap_pct, max_usd, cache_dir, use_cache)
     if est['estimated_usd'] > max_usd:
         yield {'type': 'done', 'result': _result('budget_exceeded', [], {}, est['estimated_usd'], max_usd, 0.0, 0, 0, t0, created, method)}

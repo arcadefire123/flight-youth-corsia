@@ -537,8 +537,8 @@ def ai_block(docs_json_text, data_gap):
     except Exception:                                   # noqa: BLE001  (화면은 멈추지 않는다)
         st.caption('AI 정성 검증 정보를 읽지 못했습니다.')
         return None
-    if not est['key_set']:
-        st.caption(web_qual.NO_KEY_TEXT)                # 키가 없으면 지금 화면 그대로 + 한 줄
+    if not est['key_set'] and est['n_calls'] > 0:
+        st.caption(web_qual.NO_KEY_TEXT)                # 키가 없고 기억에도 없으면 지금 화면 그대로 + 한 줄 (모두 기억에 있으면 키 없이 보여 줌)
         return None
     if not docs:
         st.caption('서류 JSON을 올리면 AI 정성 검증을 실행할 수 있습니다.')

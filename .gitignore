@@ -26,8 +26,8 @@ mentor_questions_briefing.md
 # ---- ICAO template files filled with synthetic values (redistribution terms not checked) ----
 11_dummy_documents/*.xlsx
 engine_backup_1117/
-engine/ai_cache/
 engine_backup_1117/
 engine/result.json
 engine/normal.json
 7_rag/vectordb/
+# engine/ai_cache/ 는 올린다: 샘플 서류 3종의 AI 정성 검증 결과(가상 서류, 키·개인정보 없음). 공개 웹에서 키 없이 보여 주는 데 쓴다
